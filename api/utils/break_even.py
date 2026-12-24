@@ -32,6 +32,20 @@ FIELD_GROUPS = [
         ('source_heat_price', 'Source heat, excluding node HP (CAD / thermal kWh)', .05, 0, 10, .01),
         ('demo_peak_kw', 'Illustrative annual profile peak (kW)', 1000, 1, 1000000, 100),
     ]),
+    ('Average-versus-peak pipe sizing', [
+        ('sizing_velocity_target', 'Sizing target velocity (m / s; capped by operating limit)', 1, .1, 10, .1),
+        ('sizing_diameter_step_mm', 'Internal diameter search increment (mm)', 5, 1, 100, 1),
+        ('average_sizing_factor', 'Average demand sizing multiplier', 1, .1, 3, .05),
+        ('peak_assist_cop', 'Independent peak-only HP COP (illustrative constant)', 3, 1.01, 20, .1),
+    ]),
+    ('Source boilers for load-derived sizing', [
+        ('boiler_fixed_cost', 'Boiler fixed installed cost (illustrative CAD)', 10000, 0, 10000000, 1000),
+        ('boiler_cost_per_kw', 'Boiler installed cost (illustrative CAD / thermal kW)', 200, 0, 100000, 10),
+        ('boiler_efficiency', 'Boiler efficiency (thermal output / fuel input)', .9, .01, 1, .01),
+        ('boiler_fuel_price', 'Boiler fuel (CAD / fuel kWh; replaces source heat tariff here)', .045, 0, 10, .005),
+        ('boiler_life', 'Boiler service life (whole years)', 20, 1, 100, 1),
+        ('boiler_om', 'Boiler annual maintenance / installed cost', .02, 0, .5, .005),
+    ]),
     ('Hydraulics and heat losses', [
         ('rho', 'Water density (kg / m³)', 997, 100, 2000, 1),
         ('cp', 'Specific heat (kJ / kg K)', 4.184, .1, 10, .001),
@@ -108,7 +122,7 @@ def validate_options(raw):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not lo <= value <= hi:
                 raise ValueError(f'{label}: enter a finite number from {lo} to {hi}.')
             options[key] = value
-    for key in ('years', 'pipe_life', 'pump_life', 'hp_life', 'tes_life'):
+    for key in ('years', 'pipe_life', 'pump_life', 'hp_life', 'tes_life', 'boiler_life'):
         if options[key] != int(options[key]):
             raise ValueError(f'{key} must be a whole number of years.')
         options[key] = int(options[key])
@@ -617,15 +631,18 @@ def run_study(profile, raw_options, residual=False, progress=lambda message: Non
     critical_lengths = critical_length_views(cases, options, residual, lengths)
     strategy_analysis = strategy_zone_analysis(list(cases), lengths, comparisons,
         lambda key, length: evaluate(cases[key], length, options, residual))
+    from .demand_sizing import demand_sizing_analysis
+    demand_sizing = demand_sizing_analysis(load, options, residual, progress)
     payload = dict(options=options, residual_credit=residual, hourly_kw=load.tolist())
     digest = sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
-    return dict(model_version='trunk-break-even-v1.3', created_at=datetime.now(timezone.utc).isoformat(),
+    return dict(model_version='trunk-break-even-v1.4', created_at=datetime.now(timezone.utc).isoformat(),
         input_sha256=digest, inputs=payload, summary=dict(hours=len(load), annual_heat_kwh=float(sum(load)),
         peak_kw=float(max(load)), average_kw=float(np.mean(load)), load_factor=float(np.mean(load) / max(load)),
         winner=winner, selected_length_m=options['selected_length_m']),
         selected=selected, curves=curves, comparisons=comparisons, sensitivity=sensitivity,
         critical_lengths=critical_lengths,
         strategy_analysis=strategy_analysis,
+        demand_sizing=demand_sizing,
         storage=dict(initial_kwh=storage['initial_kwh'], final_kwh=storage['final_kwh'],
             cyclic_error_kwh=storage['cyclic_error_kwh'], unmet_kwh=storage['unmet_kwh'],
             feasible=storage['feasible'], volume_m3=volume, state_kwh=storage['states'],
